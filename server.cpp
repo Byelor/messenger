@@ -69,10 +69,12 @@
                     kevent(kq, &change_event, 1, NULL, 0, NULL);
                     char buffer[512];
                     int len = sprintf(buffer, "Новый клиент: %d\n", client_fd);
+
                     sendAll(serverSocket, sockets, buffer, len, client_fd); 
 
                     
                     sockets.push_back(client_fd);
+                    printf(buffer);
                     fflush(stdout);
 
                 } else if (event_list[i].filter == EVFILT_READ) {
@@ -94,7 +96,7 @@
                         close(sock_fd);
                     } else {
                         char buffer[512];
-                        int len = sprintf(buffer, "Получено от %d: %.*s", sock_fd, (int)bytes_read, buf);
+                        int len = sprintf(buffer, "%.*s", (int)bytes_read, buf);
                         sendAll(serverSocket, sockets, buffer, len, sock_fd); 
                         printf(buffer);
                         fflush(stdout);
