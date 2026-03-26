@@ -1,73 +1,137 @@
 #include <sys/types.h>
-    #include <sys/socket.h> 
-    #include <netinet/in.h> 
-    #include <iostream> 
-    #include <unistd.h> 
-    #include <stdexcept>
-    #include <arpa/inet.h>
-    #include "socket_exception.h"
-    #include <sys/event.h>
-    #include <sys/time.h>
-    #include <fcntl.h>
-    #include <vector>
+#include <sys/socket.h> 
+#include <netinet/in.h> 
+#include <iostream> 
+#include <unistd.h> 
+#include <stdexcept>
+#include <arpa/inet.h>
+#include "socket_exception.h"
+#include <sys/event.h>
+#include <sys/time.h>
+#include <fcntl.h>
+#include <vector>
+#include <ncurses.h>
+
 struct sockaddr_in server;
 
 int userSocket(){
     int clientSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if(clientSocket < 0)
-        {
-            throw socket_exception("Socket creation failed!");
-        }
-        return clientSocket;
+    if(clientSocket < 0) throw socket_exception("Socket creation failed!");
+    return clientSocket;
 }
 
 
-int main(int argc, char* argv[])
-{
-    if(argc < 2)
-    {
+
+int main(int argc, char* argv[]) {
+    if(argc < 2) {
         std::cerr << "Set the nickname!";
         return 1;
     }
     char userNickName[30];
     strcpy(userNickName, argv[1]);
-    // server configuration
-      memset (&server, 0, sizeof(server));
-        inet_pton(AF_INET, "127.0.0.1", &server.sin_addr);
-        server.sin_family = AF_INET;
-        server.sin_port = htons(8080);
-    //
+
+    memset (&server, 0, sizeof(server));
+    inet_pton(AF_INET, "127.0.0.1", &server.sin_addr);
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8080);
 
     int clientSocket = userSocket();
-    int connectionResult = connect(clientSocket, (sockaddr*)&server, sizeof(server));
+    connect(clientSocket, (sockaddr*)&server, sizeof(server));
+
     int kq = kqueue();
     struct kevent change_list[2], event_list[2];
-
     EV_SET(&change_list[0], clientSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&change_list[1], STDIN_FILENO, EVFILT_READ, EV_ADD, 0, 0, NULL);
-    
     kevent(kq, change_list, 2, NULL, 0, NULL);
 
+    initscr();
+    cbreak();
+    noecho();
+
+    int height, width;
+    getmaxyx(stdscr, height, width);
+
+    
+    int padMaxLines = 2000; 
+    WINDOW* chatPad = newpad(padMaxLines, width);
+    scrollok(chatPad, TRUE);
+    keypad(chatPad, TRUE); 
+
+
+    WINDOW* inputWin = newwin(3, width, height - 3, 0);
+    keypad(inputWin, TRUE);
+    nodelay(inputWin, TRUE);
+
+    int padRow = 0;
+    int chatHeight = height - 4; 
+
+    auto refreshAll = [&]() {
+        prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
+        werase(inputWin);
+        box(inputWin, 0, 0);
+        mvwprintw(inputWin, 1, 1, "Message: %s", "");
+        wrefresh(inputWin);
+    };
+    refreshAll();
     char buf[1024];
+    std::string currentInput;
+    auto autoScroll = [&]()
+{
+    int curY, curX;
+    getyx(chatPad, curY, curX);
+    if (curY > chatHeight) padRow = curY - chatHeight;
+};
     while (1) {
         int new_events = kevent(kq, NULL, 0, event_list, 2, NULL);
 
         for (int i = 0; i < new_events; i++) {
             if (event_list[i].ident == clientSocket) {
-                // ПРИШЛО СООБЩЕНИЕ ОТ СЕРВЕРА
                 int n = recv(clientSocket, buf, sizeof(buf) - 1, 0);
-                if (n <= 0) { printf("Сервер закрыл соединение\n"); return 0; }
+                if (n <= 0) { endwin(); printf("Сервер закрыл соединение\n"); return 0; }
                 buf[n] = '\0';
-                printf("\n\t%s", buf);
-                fflush(stdout);
+                
+                wprintw(chatPad, "%s\n", buf);
+                
+                autoScroll();
             } 
             else if (event_list[i].ident == STDIN_FILENO) {
-                // ПОЛЬЗОВАТЕЛЬ ВВЕЛ ТЕКСТ
-                fgets(buf, sizeof(buf), stdin);
-                char message[512];
-                int messLength = sprintf(message, "%s: %s",userNickName, buf);       
-                send(clientSocket, message, messLength, 0);
+                int ch = wgetch(inputWin);
+
+                if (ch == '\n' || ch == KEY_ENTER) {
+                    if (!currentInput.empty()) {
+                        std::string msg = std::string(userNickName) + ": " + currentInput;
+                        send(clientSocket, msg.c_str(), msg.size(), 0);
+                        wprintw(chatPad, "You: %s\n", currentInput.c_str());
+                        
+                        autoScroll();
+                        
+                        currentInput.clear();
+                    }
+                } 
+                else if (ch == 127 || ch == 8 || ch == KEY_BACKSPACE) {
+                    if (!currentInput.empty()) currentInput.pop_back();
+                } 
+                else if (ch == KEY_UP) {
+                    if (padRow > 0) padRow--;
+                }
+                else if (ch == KEY_DOWN) {
+                    int curY, curX;
+                    getyx(chatPad, curY, curX);
+                    if (padRow < curY - chatHeight) padRow++;
+                }
+                else if (ch >= 32 && ch <= 126) {
+                    currentInput += (char)ch;
+                }
             }
         }
+
+        prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
+        werase(inputWin);
+        box(inputWin, 0, 0);
+        mvwprintw(inputWin, 1, 1, "Message: %s", currentInput.c_str());
+        wrefresh(inputWin);
     }
+
+    endwin();
+    return 0;
 }

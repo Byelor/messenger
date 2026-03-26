@@ -61,14 +61,12 @@
                 int sock_fd = event_list[i].ident;
                 
                 if (sock_fd == serverSocket) {
-                    // ПРИЕМ НОВОГО СОЕДИНЕНИЯ
                     int client_fd = accept(serverSocket, NULL, NULL);
                     set_nonblocking(client_fd);
-                    // Добавляем клиента в kqueue для чтения (EVFILT_READ)
                     EV_SET(&change_event, client_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
                     kevent(kq, &change_event, 1, NULL, 0, NULL);
                     char buffer[512];
-                    int len = sprintf(buffer, "Новый клиент: %d\n", client_fd);
+                    int len = sprintf(buffer, "New user connected: %d", client_fd);
 
                     sendAll(serverSocket, sockets, buffer, len, client_fd); 
 
@@ -78,14 +76,12 @@
                     fflush(stdout);
 
                 } else if (event_list[i].filter == EVFILT_READ) {
-                    // ОБРАБОТКА ПРИНЯТЫХ СООБЩЕНИЙ
                     char buf[1024];
                     ssize_t bytes_read = recv(sock_fd, buf, sizeof(buf), 0);
     
                     if (bytes_read <= 0) {
                         char buffer[512];
-                        int len = sprintf(buffer, "Клиент %d отключился\n", sock_fd);
-                        // Клиент отключился или ошибка
+                        int len = sprintf(buffer, "User %d disconnected.", sock_fd);
                         printf(buffer);
                         auto it = std::find_if(sockets.begin(), sockets.end(), [sock_fd](int el){return el == sock_fd;});
                         sockets.erase(it);
