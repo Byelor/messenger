@@ -17,12 +17,21 @@ private:
     std::string ip;
     int port;
 public:
-    
+    UserInfo(std::string n, std::string i, int p) : username(n), ip(i), port(p) {}
+    std::string to_string()
+    {
+        return std::to_string(username.size()) + username + "15" + ip + "4" + std::to_string(port);
+    }
 };
 
-
 class Message{
+    UserInfo from;
     std::string text;
+    public:
+    std::string to_string()
+    {
+        return from.to_string() + std::to_string(text.size()) + text;
+    }
 };
 
 class Dialog {
@@ -48,7 +57,7 @@ private:
         array = newArray;
         capacity = newCapacity;
     }
-    
+
 public:
     // Дефолтный конструктор
     Dialog() : array(nullptr), count(0), capacity(0) {}
@@ -116,3 +125,4 @@ public:
         array[count++] = msg;
     }
 };
+

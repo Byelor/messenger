@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <vector>
 #include <ncurses.h>
+#include "structures.h"
 
 struct sockaddr_in server;
 
@@ -20,13 +21,14 @@ int userSocket(){
     return clientSocket;
 }
 
-
+UserInfo currentUser;
 
 int main(int argc, char* argv[]) {
-    if(argc < 2) {
-        std::cerr << "Set the nickname!";
+    if(argc < 4) {
+        std::cerr << "Set the nickname, ip and port!\n./program <nickname> <ip> <port>";
         return 1;
     }
+    currentUser = UserInfo(argv[1], argv[2], std::stoi(argv[3]));
     char userNickName[30];
     strcpy(userNickName, argv[1]);
 

@@ -28,6 +28,7 @@
     int main(int argc, char* argv[])
     {
         int serverSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        
         if(serverSocket < 0)
         {
             throw socket_exception("Socket creation failed!");
