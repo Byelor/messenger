@@ -11,30 +11,123 @@
 #include <sys/time.h>
 #include <fcntl.h>
 #include <vector>
-class UserInfo{
+
+class Serializable {
+public:
+    virtual ~Serializable() {}
+    virtual std::string serialize() const = 0;
+    virtual void deserialize(const std::string& data) = 0;
+};
+
+class UserInfo : public Serializable {
 private:
     std::string username;
     std::string ip;
     int port;
+
 public:
+    UserInfo() : username(""), ip(""), port(0) {}
     UserInfo(std::string n, std::string i, int p) : username(n), ip(i), port(p) {}
-    std::string to_string()
-    {
-        return std::to_string(username.size()) + username + "15" + ip + "4" + std::to_string(port);
+
+    // Геттеры (const гарантирует, что метод не меняет объект)
+    std::string getUsername() const { return username; }
+    std::string getIp() const { return ip; }
+    int getPort() const { return port; }
+
+    // Сеттеры
+    void setUsername(const std::string& n) { username = n; }
+    void setIp(const std::string& i) { ip = i; }
+    void setPort(int p) { port = p; }
+
+    std::string to_string() const {
+        // Твоя логика формирования строки
+        return std::to_string(username.size()) + username + 
+               "15" + ip + 
+               "4" + std::to_string(port);
+    }
+
+    // УПАКОВКА: превращаем объект в набор байтов
+    std::string serialize() const {
+        std::string packet;
+        
+        // 1. Длина ника (1 байт)
+        uint8_t nameLen = static_cast<uint8_t>(username.size());
+        packet.push_back(reinterpret_cast<char&>(nameLen));
+        
+        // 2. Сам ник
+        packet.append(username);
+        
+        // 3. Порт (2 байта, переводим в сетевой порядок байт)
+        uint16_t netPort = htons(static_cast<uint16_t>(port));
+        packet.append(reinterpret_cast<char*>(&netPort), sizeof(netPort));
+        
+        return packet;
+    }
+
+    // РАСПАКОВКА: заполняем объект из набора байтов
+    void deserialize(const std::string& packet) {
+        if (packet.empty()) return;
+
+        size_t offset = 0;
+
+        // 1. Читаем длину ника (первый байт)
+        uint8_t nameLen = static_cast<uint8_t>(packet[offset]);
+        offset += 1;
+
+        // 2. Читаем ник
+        username = packet.substr(offset, nameLen);
+        offset += nameLen;
+
+        // 3. Читаем порт (следующие 2 байта)
+        uint16_t netPort;
+        memcpy(&netPort, &packet[offset], sizeof(netPort));
+        port = ntohs(netPort); // Переводим обратно из сетевого порядка
     }
 };
 
-class Message{
-    UserInfo from;
+
+class Message : public Serializable{
     std::string text;
     public:
-    std::string to_string()
-    {
-        return from.to_string() + std::to_string(text.size()) + text;
+Message() : text("") {}
+    Message(std::string t) : text(std::move(t)) {}
+
+    // Геттер и сеттер
+    std::string getText() const { return text; }
+    void setText(const std::string& t) { text = t; }
+
+    // УПАКОВКА (Serialize)
+    std::string serialize() const {
+        std::string packet;
+        
+        // 1. Записываем длину текста (4 байта)
+        uint32_t len = htonl(static_cast<uint32_t>(text.size())); // перевод в сетевой порядок
+        packet.append(reinterpret_cast<char*>(&len), sizeof(len));
+        
+        // 2. Добавляем сам текст
+        packet.append(text);
+        
+        return packet;
+    }
+
+    // РАСПАКОВКА (Deserialize)
+    void deserialize(const std::string& packet) {
+        if (packet.size() < sizeof(uint32_t)) return;
+
+        // 1. Читаем первые 4 байта (длину)
+        uint32_t netLen;
+        std::memcpy(&netLen, packet.data(), sizeof(uint32_t));
+        uint32_t hostLen = ntohl(netLen); // перевод обратно в порядок хоста
+
+        // 2. Извлекаем текст начиная с 4-го байта
+        if (packet.size() >= sizeof(uint32_t) + hostLen) {
+            text = packet.substr(sizeof(uint32_t), hostLen);
+        }
     }
 };
 
-class Dialog {
+
+class Dialog : public Serializable{
 private:
     Message* array;
     int count;    // текущее кол-во элементов
@@ -115,6 +208,63 @@ public:
         return *this;
     }
 
+    // Геттеры
+    int getCount() const { return count; }
+    Message getMessage(int index) const { return array[index]; }
+
+    // УПАКОВКА (Сериализация всего диалога)
+    std::string serialize() const override {
+        std::string packet;
+        
+        // 1. Записываем количество сообщений (4 байта)
+        uint32_t c = htonl(static_cast<uint32_t>(count));
+        packet.append(reinterpret_cast<char*>(&c), sizeof(c));
+        
+        // 2. Сериализуем каждое сообщение и добавляем в пакет
+        for (int i = 0; i < count; ++i) {
+            std::string msgData = array[i].serialize();
+            // Сначала пишем размер конкретного сообщения, чтобы знать, сколько байт выкусить при чтении
+            uint32_t msgSize = htonl(static_cast<uint32_t>(msgData.size()));
+            packet.append(reinterpret_cast<char*>(&msgSize), sizeof(msgSize));
+            packet.append(msgData);
+        }
+        
+        return packet;
+    }
+
+    // РАСПАКОВКА (Десериализация всего диалога)
+    void deserialize(const std::string& data) override {
+        if (data.size() < sizeof(uint32_t)) return;
+
+        size_t offset = 0;
+        
+        // 1. Читаем количество сообщений
+        uint32_t netCount;
+        std::memcpy(&netCount, &data[offset], sizeof(uint32_t));
+        int hostCount = ntohl(netCount);
+        offset += sizeof(uint32_t);
+
+        // 2. Очищаем текущий массив и готовим место
+        delete[] array;
+        count = 0;
+        capacity = hostCount;
+        array = new Message[capacity];
+
+        // 3. Читаем каждое сообщение
+        for (int i = 0; i < hostCount; ++i) {
+            uint32_t netMsgSize;
+            std::memcpy(&netMsgSize, &data[offset], sizeof(uint32_t));
+            uint32_t msgSize = ntohl(netMsgSize);
+            offset += sizeof(uint32_t);
+
+            std::string msgData = data.substr(offset, msgSize);
+            offset += msgSize;
+
+            Message msg;
+            msg.deserialize(msgData);
+            add(msg); // Добавляем в наш массив
+        }
+    }
 
 
     // Добавление нового элемента
@@ -124,5 +274,8 @@ public:
         }
         array[count++] = msg;
     }
+
+
+
 };
 

@@ -28,7 +28,11 @@ int main(int argc, char* argv[]) {
         std::cerr << "Set the nickname, ip and port!\n./program <nickname> <ip> <port>";
         return 1;
     }
-    currentUser = UserInfo(argv[1], argv[2], std::stoi(argv[3]));
+    try{currentUser = UserInfo((std::string)argv[1], (std::string)argv[2], std::stoi(argv[3]));}
+    catch (std::exception& e){
+        std::cerr << e.what();
+        exit(1);
+    }
     char userNickName[30];
     strcpy(userNickName, argv[1]);
 
@@ -101,7 +105,7 @@ int main(int argc, char* argv[]) {
 
                 if (ch == '\n' || ch == KEY_ENTER) {
                     if (!currentInput.empty()) {
-                        std::string msg = std::string(userNickName) + ": " + currentInput;
+                        std::string msg = std::string(currentUser.getUsername()) + ": " + currentInput;
                         send(clientSocket, msg.c_str(), msg.size(), 0);
                         wprintw(chatPad, "You: %s\n", currentInput.c_str());
                         
