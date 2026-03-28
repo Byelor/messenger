@@ -111,21 +111,39 @@ int main(int argc, char* argv[]) {
     }
 
     set_nonblocking(UDPSocket);
-    int broadcastEnable = 1;
     int opt = 1;
+    // SO_REUSEPORT критически важен на Mac, чтобы несколько запущенных копий могли слушать порт 7777
     setsockopt(UDPSocket, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
-    setsockopt(UDPSocket, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));   
-     // Настраиваем адрес получателя (Loopback Broadcast)
+    
+    // Настраиваем адрес для прослушивания (Биндимся ко всем интерфейсам на порт 7777)
     struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(7777);
-    addr.sin_addr.s_addr = INADDR_ANY; 
+    addr.sin_addr.s_addr = htonl(INADDR_ANY); 
+    
     if(bind(UDPSocket, (struct sockaddr*)&addr, sizeof(addr)) < 0)
     {
         throw socket_exception("udp binding error");
     }
 
+    // --- НАЧАЛО МАГИИ MULTICAST ---
+    const char* MULTICAST_IP = "239.255.0.1"; // Специальный адрес для локального мультикаста
 
+    // Вступаем в группу мультикаста, чтобы ОС отдавала нам пакеты, присланные на этот адрес
+    struct ip_mreq mreq;
+    inet_pton(AF_INET, MULTICAST_IP, &mreq.imr_multiaddr.s_addr);
+    mreq.imr_interface.s_addr = htonl(INADDR_ANY); 
+    if (setsockopt(UDPSocket, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+        throw socket_exception("multicast membership error");
+    }
+
+    // Явно разрешаем получать мультикаст-пакеты от самих себя (актуально для loopback)
+    unsigned char loop = 1;
+    setsockopt(UDPSocket, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
+    // --- КОНЕЦ МАГИИ MULTICAST ---
+
+    // kqueue инициализация остается без изменений
     int kq = kqueue();
     struct kevent change_list[64], event_list[64];
     EV_SET(&change_list[0], TCPSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
@@ -133,24 +151,20 @@ int main(int argc, char* argv[]) {
     EV_SET(&change_list[2], UDPSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
     kevent(kq, change_list, 3, NULL, 0, NULL);
 
-
-    
-
-    // Нужно добавить прежде всего отправку широковещательного udp запроса
-    // Добавить обработку udp запросов в цикл
+    // Подготовка и отправка первого запроса (теперь шлем на мультикаст адрес!)
     std::string udpMessage = Message(MessageType::SET_NAME, currentUser.serialize()).serialize();
 
-    struct sockaddr_in broadcastAddr;
-    memset(&broadcastAddr, 0, sizeof(broadcastAddr));
-    broadcastAddr.sin_family = AF_INET;
-    broadcastAddr.sin_port = htons(7777);
-    broadcastAddr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    struct sockaddr_in multicastDestAddr;
+    memset(&multicastDestAddr, 0, sizeof(multicastDestAddr));
+    multicastDestAddr.sin_family = AF_INET;
+    multicastDestAddr.sin_port = htons(7777);
+    inet_pton(AF_INET, MULTICAST_IP, &multicastDestAddr.sin_addr.s_addr);
 
-    int send_udp_result = sendto(UDPSocket, udpMessage.c_str(), udpMessage.size(), 0, (sockaddr*)&broadcastAddr, sizeof(broadcastAddr));
+    // Отправляем пакет
+    int send_udp_result = sendto(UDPSocket, udpMessage.c_str(), udpMessage.size(), 0, (sockaddr*)&multicastDestAddr, sizeof(multicastDestAddr));
 
-    if(send_udp_result< 0)
+    if(send_udp_result < 0)
     {
-
         throw socket_exception("send udp error");
     }
     while (1) {
@@ -184,16 +198,12 @@ int main(int argc, char* argv[]) {
                         tcp_addr.sin_family = AF_INET;
                         inet_pton(AF_INET, newUser.getIp().c_str(), &tcp_addr.sin_addr);
                         tcp_addr.sin_port = htons(newUser.getPort());
-                        
+                        set_nonblocking(tcp_fd);
                         // блокирующий connect
                         connect(tcp_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr));
                         
-                        // сразу отправляем GIVE_NAME
-                        std::string give = Message(MessageType::GIVE_NAME, "").serialize();
-                        send(tcp_fd, give.c_str(), give.size(), 0);
                         
                         // теперь делаем non-blocking
-                        set_nonblocking(tcp_fd);
                         
                         online.add(UserSession(newUser, tcp_fd));
                         
@@ -222,6 +232,9 @@ int main(int argc, char* argv[]) {
                 if (client_fd > 0) {
                     set_nonblocking(client_fd);
                     
+                    std::string give = Message(MessageType::GIVE_NAME, "").serialize();
+                    send(client_fd, give.c_str(), give.size(), 0);
+
                     struct kevent ev;
                     EV_SET(&ev, client_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
                     kevent(kq, &ev, 1, NULL, 0, NULL);
@@ -320,6 +333,12 @@ int main(int argc, char* argv[]) {
                             std::string packet = Message(MessageType::SET_NAME, el.getUserInfo().serialize()).serialize();
                             send(req_socket, packet.c_str(), packet.size(), 0);
                         }
+                            if (!online.getSessionBySocket(req_socket)) {
+                                online.add(UserSession(UserInfo(), req_socket));
+                                // просим представиться
+                                std::string introduce = Message(MessageType::USER_CONNECTED, currentUser.serialize()).serialize();
+                                send(req_socket, introduce.c_str(), introduce.size(), 0);
+                            }
                     }
                     else if (msg.getType() == MessageType::SET_NAME) {
                         
@@ -353,6 +372,16 @@ int main(int argc, char* argv[]) {
                     else if (msg.getType() == MessageType::TEXT) {
                         wprintw(chatPad, "%s\n", msg.getText().c_str());
                         autoScroll();
+                    }
+                    else if (msg.getType() == MessageType::USER_CONNECTED) {
+                        UserInfo newUser;
+                        newUser.deserialize(msg.getText());
+                        UserSession* session = online.getSessionBySocket(fd);
+                        if (session) {
+                            session->getUserInfo() = newUser;
+                        } else {
+                            online.add(UserSession(newUser, fd));
+                        }
                     }
                 }
             }
