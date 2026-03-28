@@ -17,8 +17,11 @@
 struct sockaddr_in self;
 
 UserInfo currentUser;
+Dialog history;
 
-
+  void set_nonblocking(int fd) {
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+}
 
 
 int main(int argc, char* argv[]) {
@@ -52,7 +55,9 @@ int main(int argc, char* argv[]) {
         return UDPSocket;
     };
     int TCPSocket = userTCPSocket();
+    set_nonblocking(TCPSocket);
     int UDPSocket = userUDPSocket();
+    set_nonblocking(UDPSocket);
     bind(TCPSocket, (sockaddr*)&self, sizeof(self));
     listen(TCPSocket, 5);
 
@@ -106,6 +111,8 @@ int main(int argc, char* argv[]) {
 
     // Нужно добавить прежде всего отправку широковещательного udp запроса
     // Добавить обработку udp запросов в цикл
+    std::string udpMessage = Message(MessageType::SET_NAME, currentUser.serialize()).serialize();
+    send(UDPSocket, udpMessage.c_str(), udpMessage.size(), 0);
     while (1) {
         int new_events = kevent(kq, NULL, 0, event_list, 3, NULL);
 
@@ -159,6 +166,8 @@ int main(int argc, char* argv[]) {
                 }
                 else if( ch == KEY_ESC)
                 {
+                    wprintw(chatPad, "hello", 6);
+                    return 0;
                     //реализовать отправку сообщения о том, что текущий пользователь отключается
                     //должно сперва разослаться всем сообщение с типом 3 - USER_DISCONNECTED
                     //потом для каждого сокета должна быть вызвана функция shutdown();
