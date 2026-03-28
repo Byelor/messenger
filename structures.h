@@ -95,10 +95,12 @@ public:
 enum class MessageType : uint8_t {
     TEXT = 1,
     SET_NAME = 2,
+    
     USER_CONNECTED = 3,
     USER_DISCONNECTED = 4,
     HISTORY_REQUEST = 5,
-    HISTORY_RESPONSE = 6
+    HISTORY_RESPONSE = 6,
+    GIVE_NAME = 7,
 };
 
 class Message : public Serializable {
@@ -308,4 +310,10 @@ public:
             }
         }
     }
+    UserSession* getSessionByUsername(const std::string& name) {
+    for (auto& s : items) {
+        if (s.getUserInfo().getUsername() == name) return &s;
+    }
+    return nullptr;
+}
 };

@@ -99,7 +99,10 @@ int main(int argc, char* argv[]) {
     int TCPSocket = userTCPSocket();
     set_nonblocking(TCPSocket);
         
-    bind(TCPSocket, (sockaddr*)&self, sizeof(self));
+    if(bind(TCPSocket, (sockaddr*)&self, sizeof(self)) < 0)
+    {
+        throw socket_exception("tcp binding error");
+    }
     listen(TCPSocket, 5);
     
     int UDPSocket = userUDPSocket();
@@ -117,11 +120,14 @@ int main(int argc, char* argv[]) {
     addr.sin_family = AF_INET;
     addr.sin_port = htons(7777);
     addr.sin_addr.s_addr = INADDR_ANY; 
-    bind(UDPSocket, (struct sockaddr*)&addr, sizeof(addr));
+    if(bind(UDPSocket, (struct sockaddr*)&addr, sizeof(addr)) < 0)
+    {
+        throw socket_exception("udp binding error");
+    }
 
 
     int kq = kqueue();
-    struct kevent change_list[3], event_list[3];
+    struct kevent change_list[64], event_list[64];
     EV_SET(&change_list[0], TCPSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&change_list[1], STDIN_FILENO, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&change_list[2], UDPSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
@@ -148,7 +154,7 @@ int main(int argc, char* argv[]) {
         throw socket_exception("send udp error");
     }
     while (1) {
-        int new_events = kevent(kq, NULL, 0, event_list, 3, NULL);
+        int new_events = kevent(kq, NULL, 0, event_list, 64, NULL);
 
         for (int i = 0; i < new_events; i++) {
             int fd = event_list[i].ident;
@@ -160,7 +166,6 @@ int main(int argc, char* argv[]) {
                 sockaddr_in peer_addr;
                 socklen_t addr_len = sizeof(peer_addr);
                 ssize_t n = recvfrom(UDPSocket, buff, sizeof(buff), 0, (sockaddr*)&peer_addr, &addr_len);
-                prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
                 if (n > 0) {
                     Message msg;
                     msg.deserialize(std::string(buff, n));
@@ -170,29 +175,35 @@ int main(int argc, char* argv[]) {
                         newUser.deserialize(msg.getText());
                         
                         if (newUser.getUsername() == currentUser.getUsername()) continue;
-
+                        if (online.getSessionByUsername(newUser.getUsername())) continue;
+                        
                         int tcp_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                        set_nonblocking(tcp_fd);
-
-                        // IP и порт берём из десериализованных данных, peer_addr больше не нужен
+                        
                         struct sockaddr_in tcp_addr;
                         memset(&tcp_addr, 0, sizeof(tcp_addr));
                         tcp_addr.sin_family = AF_INET;
                         inet_pton(AF_INET, newUser.getIp().c_str(), &tcp_addr.sin_addr);
                         tcp_addr.sin_port = htons(newUser.getPort());
                         
+                        // блокирующий connect
                         connect(tcp_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr));
-
+                        
+                        // сразу отправляем GIVE_NAME
+                        std::string give = Message(MessageType::GIVE_NAME, "").serialize();
+                        send(tcp_fd, give.c_str(), give.size(), 0);
+                        
+                        // теперь делаем non-blocking
+                        set_nonblocking(tcp_fd);
+                        
                         online.add(UserSession(newUser, tcp_fd));
-
-                        struct kevent evs[2];
-                        EV_SET(&evs[0], tcp_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
-                        EV_SET(&evs[1], tcp_fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-                        kevent(kq, evs, 2, NULL, 0, NULL);
+                        
+                        struct kevent evs;
+                        EV_SET(&evs, tcp_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+                        kevent(kq, &evs, 1, NULL, 0, NULL);
                     }
                 }
             }
-            else if (event_list[i].filter == EVFILT_WRITE) {
+            /*else if (event_list[i].filter == EVFILT_WRITE) {
                 // kqueue вызвал это, когда connect завершился успехом
                 int peer_fd = event_list[i].ident;
                 
@@ -201,9 +212,8 @@ int main(int argc, char* argv[]) {
                 
                 // Отправляем один раз
                 send(peer_fd, welcomePacket.data(), welcomePacket.size(), 0);
-            }
-
-            //Реализовать обработку чужих сообщений в соответствии с типом сообщения
+            }*/
+            
             else if (event_list[i].ident == TCPSocket) {
                 struct sockaddr_in client_addr;
                 socklen_t client_len = sizeof(client_addr);
@@ -211,7 +221,7 @@ int main(int argc, char* argv[]) {
                 
                 if (client_fd > 0) {
                     set_nonblocking(client_fd);
-                    online.add(UserSession(UserInfo(), client_fd)); // заглушка
+                    
                     struct kevent ev;
                     EV_SET(&ev, client_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
                     kevent(kq, &ev, 1, NULL, 0, NULL);
@@ -265,7 +275,8 @@ int main(int argc, char* argv[]) {
                     // этот сокет с помощью close, после чего тот, кто начал отключение тоже должен будет получить 0 байт и запустить close()
                 }
             }
-            else {
+            //Реализовать обработку чужих сообщений в соответствии с типом сообщения
+            else if(event_list[i].filter == EVFILT_READ){
                 int n = recv(fd, buf, sizeof(buf) - 1, 0);
                 if (n == 0) {
                         // реально закрыли соединение
@@ -285,7 +296,59 @@ int main(int argc, char* argv[]) {
                         UserInfo newUser;
                         newUser.deserialize(msg.getText());
                         UserSession* session = online.getSessionBySocket(fd);
-                        if (session) session->getUserInfo() = newUser; // обновляем заглушку
+                        if (session) session->getUserInfo() = newUser;
+                        
+                        // отправляем новому пользователю всех кого мы знаем
+                        for (const auto& el : online) {
+                            if (el.getSocket() == fd) continue; // его самого не отправляем
+                            if (el.getUserInfo().getUsername().empty()) continue; // пропускаем заглушки
+                            std::string packet = Message(MessageType::SET_NAME, el.getUserInfo().serialize()).serialize();
+                            send(fd, packet.data(), packet.size(), 0);
+                        }
+                    }
+                    else if (msg.getType() == MessageType::GIVE_NAME) {
+                        int req_socket = event_list[i].ident;
+                        
+                        // себя отправляем
+                        std::string self_packet = Message(MessageType::SET_NAME, currentUser.serialize()).serialize();
+                        send(req_socket, self_packet.c_str(), self_packet.size(), 0);
+                        
+                        // остальных, пропуская самого запросившего и заглушки
+                        for(const auto& el: online) {
+                            if (el.getSocket() == req_socket) continue; // не отправляем запросившего ему же
+                            if (el.getUserInfo().getUsername().empty()) continue;
+                            std::string packet = Message(MessageType::SET_NAME, el.getUserInfo().serialize()).serialize();
+                            send(req_socket, packet.c_str(), packet.size(), 0);
+                        }
+                    }
+                    else if (msg.getType() == MessageType::SET_NAME) {
+                        
+                        //добавить всех челиксов
+                        UserInfo newUser;
+                        newUser.deserialize(msg.getText());
+                        
+                        if (newUser.getUsername() == currentUser.getUsername()) continue;
+                        if (online.getSessionByUsername(newUser.getUsername())) continue;
+                        
+                        int tcp_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                        set_nonblocking(tcp_fd);
+                        
+                        struct sockaddr_in tcp_addr;
+                        memset(&tcp_addr, 0, sizeof(tcp_addr));
+                        tcp_addr.sin_family = AF_INET;
+                        inet_pton(AF_INET, newUser.getIp().c_str(), &tcp_addr.sin_addr);
+                        tcp_addr.sin_port = htons(newUser.getPort());
+                        
+                        connect(tcp_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr));
+                        online.add(UserSession(newUser, tcp_fd));
+                        
+                        struct kevent evs;
+                        EV_SET(&evs, tcp_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+                        kevent(kq, &evs, 1, NULL, 0, NULL);
+                        
+                        //А ТАКЖЕ ОЧЕНЬ ВАЖНО
+                        //Отправить запрос на получение всей переписки
+                        //реализовать нужно
                     }
                     else if (msg.getType() == MessageType::TEXT) {
                         wprintw(chatPad, "%s\n", msg.getText().c_str());
