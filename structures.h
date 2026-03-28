@@ -86,146 +86,129 @@ public:
 };
 
 
-class Message : public Serializable{
-    std::string text;
-    public:
-Message() : text("") {}
-    Message(std::string t) : text(std::move(t)) {}
+enum class MessageType : uint8_t {
+    TEXT = 1,
+    SET_NAME = 2,
+    USER_CONNECTED = 3,
+    USER_DISCONNECTED = 4,
+    HISTORY_REQUEST = 5,
+    HISTORY_RESPONSE = 6
+};
 
-    // Геттер и сеттер
+class Message : public Serializable {
+private:
+    MessageType type;
+    std::string text;
+
+public:
+    Message() : type(MessageType::TEXT), text("") {}
+    Message(MessageType t, std::string txt) : type(t), text(std::move(txt)) {}
+
+    // Геттеры и сеттеры
+    MessageType getType() const { return type; }
+    void setType(MessageType t) { type = t; }
+
     std::string getText() const { return text; }
     void setText(const std::string& t) { text = t; }
 
-    // УПАКОВКА (Serialize)
-    std::string serialize() const {
+    // УПАКОВКА по твоему формату
+    std::string serialize() const override {
         std::string packet;
         
-        // 1. Записываем длину текста (4 байта)
-        uint32_t len = htonl(static_cast<uint32_t>(text.size())); // перевод в сетевой порядок
-        packet.append(reinterpret_cast<char*>(&len), sizeof(len));
+        // 1. Тип сообщения (1 байт)
+        uint8_t t = static_cast<uint8_t>(type);
+        packet.push_back(static_cast<char>(t));
         
-        // 2. Добавляем сам текст
+        // 2. Длина содержания (4 байта для надежности, так как текст может быть длинным)
+        // Если строго по твоему ТЗ нужен 1 байт для длины — замени uint32_t на uint8_t
+        uint32_t len = htonl(static_cast<uint32_t>(text.size()));
+        packet.append(reinterpret_cast<const char*>(&len), sizeof(len));
+        
+        // 3. Содержание
         packet.append(text);
         
         return packet;
     }
 
-    // РАСПАКОВКА (Deserialize)
-    void deserialize(const std::string& packet) {
-        if (packet.size() < sizeof(uint32_t)) return;
+    // РАСПАКОВКА
+    void deserialize(const std::string& packet) override {
+        if (packet.size() < 1 + sizeof(uint32_t)) return;
 
-        // 1. Читаем первые 4 байта (длину)
+        size_t offset = 0;
+
+        // 1. Читаем тип (1 байт)
+        type = static_cast<MessageType>(packet[offset]);
+        offset += 1;
+
+        // 2. Читаем длину (4 байта)
         uint32_t netLen;
-        std::memcpy(&netLen, packet.data(), sizeof(uint32_t));
-        uint32_t hostLen = ntohl(netLen); // перевод обратно в порядок хоста
+        std::memcpy(&netLen, &packet[offset], sizeof(uint32_t));
+        uint32_t hostLen = ntohl(netLen);
+        offset += sizeof(uint32_t);
 
-        // 2. Извлекаем текст начиная с 4-го байта
-        if (packet.size() >= sizeof(uint32_t) + hostLen) {
-            text = packet.substr(sizeof(uint32_t), hostLen);
+        // 3. Читаем текст
+        if (packet.size() >= offset + hostLen) {
+            text = packet.substr(offset, hostLen);
         }
     }
 };
 
 
-class Dialog : public Serializable{
-private:
-    Message* array;
-    int count;    // текущее кол-во элементов
-    int capacity; // размер выделенной памяти
-
-
-        // Проверка, заполнен ли массив
-    bool isFull() const {
-        return count >= capacity;
-    }
-
-    // Увеличение памяти
-    void reserve(int newCapacity) {
-        if (newCapacity <= capacity) return;
-        Message* newArray = new Message[newCapacity];
-        for (int i = 0; i < count; ++i) {
-            newArray[i] = std::move(array[i]);
-        }
-        delete[] array;
-        array = newArray;
-        capacity = newCapacity;
-    }
+// 1. Базовый шаблонный класс для хранения (Инфраструктура)
+template <typename T>
+class Storage {
+protected:
+    std::vector<T> items; 
 
 public:
-    // Дефолтный конструктор
-    Dialog() : array(nullptr), count(0), capacity(0) {}
+    Storage() = default;
+    virtual ~Storage() = default;
 
-    // Конструктор с размером
-    Dialog(int size) : count(0), capacity(size) {
-        array = (size > 0) ? new Message[size] : nullptr;
+    void add(const T& item) {
+        items.push_back(item);
     }
 
-    // Деструктор
-    ~Dialog() {
-        delete[] array;
+    // Универсальный доступ по индексу
+    T& get(size_t index) {
+        return items.at(index); 
     }
 
-    // Копирующий конструктор
-    Dialog(const Dialog& other) : count(other.count), capacity(other.capacity) {
-        array = new Message[capacity];
-        for (int i = 0; i < count; ++i) {
-            array[i] = other.array[i];
-        }
+    const T& get(size_t index) const {
+        return items.at(index);
     }
 
-    // Перемещающий конструктор
-    Dialog(Dialog&& other) noexcept : array(other.array), count(other.count), capacity(other.capacity) {
-        other.array = nullptr;
-        other.count = 0;
-        other.capacity = 0;
+    size_t getCount() const {
+        return items.size();
     }
 
-    // Оператор присваивания (копирование)
-    Dialog& operator=(const Dialog& other) {
-        if (this != &other) {
-            delete[] array;
-            count = other.count;
-            capacity = other.capacity;
-            array = new Message[capacity];
-            for (int i = 0; i < count; ++i) {
-                array[i] = other.array[i];
-            }
-        }
-        return *this;
+    void clear() {
+        items.clear();
     }
+    
+    // Для удобства можно добавить итераторы, чтобы работал range-based for
+    auto begin() { return items.begin(); }
+    auto end() { return items.end(); }
+    auto begin() const { return items.begin(); }
+    auto end() const { return items.end(); }
+};
 
-    // Оператор присваивания (перемещение)
-    Dialog& operator=(Dialog&& other) noexcept {
-        if (this != &other) {
-            delete[] array;
-            array = other.array;
-            count = other.count;
-            capacity = other.capacity;
-            other.array = nullptr;
-            other.count = 0;
-            other.capacity = 0;
-        }
-        return *this;
-    }
-
-    // Геттеры
-    int getCount() const { return count; }
-    Message getMessage(int index) const { return array[index]; }
-
+// 2. Конкретный класс (Бизнес-логика сериализации)
+class Dialog : public Storage<Message>, public Serializable {
+public:
     // УПАКОВКА (Сериализация всего диалога)
     std::string serialize() const override {
         std::string packet;
         
         // 1. Записываем количество сообщений (4 байта)
-        uint32_t c = htonl(static_cast<uint32_t>(count));
-        packet.append(reinterpret_cast<char*>(&c), sizeof(c));
+        uint32_t c = htonl(static_cast<uint32_t>(items.size()));
+        packet.append(reinterpret_cast<const char*>(&c), sizeof(c));
         
-        // 2. Сериализуем каждое сообщение и добавляем в пакет
-        for (int i = 0; i < count; ++i) {
-            std::string msgData = array[i].serialize();
-            // Сначала пишем размер конкретного сообщения, чтобы знать, сколько байт выкусить при чтении
+        // 2. Сериализуем каждое сообщение
+        for (const auto& msg : items) {
+            std::string msgData = msg.serialize();
             uint32_t msgSize = htonl(static_cast<uint32_t>(msgData.size()));
-            packet.append(reinterpret_cast<char*>(&msgSize), sizeof(msgSize));
+            
+            packet.append(reinterpret_cast<const char*>(&msgSize), sizeof(msgSize));
             packet.append(msgData);
         }
         
@@ -234,6 +217,7 @@ public:
 
     // РАСПАКОВКА (Десериализация всего диалога)
     void deserialize(const std::string& data) override {
+        clear(); // Очищаем вектор перед новой загрузкой
         if (data.size() < sizeof(uint32_t)) return;
 
         size_t offset = 0;
@@ -244,42 +228,77 @@ public:
         int hostCount = ntohl(netCount);
         offset += sizeof(uint32_t);
 
-        // 2. Очищаем текущий массив и готовим место
-        delete[] array;
-        count = 0;
-        capacity = hostCount;
-        array = new Message[capacity];
+        // Мы можем заранее зарезервировать память, чтобы избежать реаллокаций
+        items.reserve(hostCount);
 
-        // 3. Читаем каждое сообщение
+        // 2. Читаем каждое сообщение
         for (int i = 0; i < hostCount; ++i) {
+            // Защита от выхода за пределы строки
+            if (offset + sizeof(uint32_t) > data.size()) break;
+
             uint32_t netMsgSize;
             std::memcpy(&netMsgSize, &data[offset], sizeof(uint32_t));
             uint32_t msgSize = ntohl(netMsgSize);
             offset += sizeof(uint32_t);
+
+            if (offset + msgSize > data.size()) break;
 
             std::string msgData = data.substr(offset, msgSize);
             offset += msgSize;
 
             Message msg;
             msg.deserialize(msgData);
-            add(msg); // Добавляем в наш массив
+            add(msg); 
         }
     }
-
-
-    // Добавление нового элемента
-    void add(const Message& msg) {
-        if (isFull()) {
-            reserve(capacity == 0 ? 1 : capacity * 2);
-        }
-        array[count++] = msg;
-    }
-
-
-
 };
 
-struct userAndSocket{
+class UserSession {
+private:
     UserInfo user;
-    int userSocket;
+    int socketFd;
+
+public:
+    UserSession() : socketFd(-1) {}
+    UserSession(const UserInfo& u, int sock) : user(u), socketFd(sock) {}
+
+    UserInfo& getUserInfo() { return user; }
+    const UserInfo& getUserInfo() const { return user; }
+    
+    int getSocket() const { return socketFd; }
+    void setSocket(int fd) { socketFd = fd; }
+
+    bool sendPacket(const std::string& data) const {
+        if (socketFd < 0) return false;
+        return send(socketFd, data.c_str(), data.size(), 0) > 0;
+    }
+};
+
+class Connections : public Storage<UserSession> {
+public:
+    // Находим нужную сессию по сокету, чтобы обновить ник или отправить данные
+    UserSession* getSessionBySocket(int fd) {
+        for (auto& s : items) {
+            if (s.getSocket() == fd) return &s;
+        }
+        return nullptr;
+    }
+
+    // Удаление из вектора, когда клиент отвалился
+    void removeBySocket(int fd) {
+        for (auto it = items.begin(); it != items.end(); ++it) {
+            if (it->getSocket() == fd) {
+                items.erase(it);
+                break;
+            }
+        }
+    }
+
+    void broadcast(const std::string& data, int excludeFd = -1) {
+        for (const auto& s : items) {
+            if (s.getSocket() != excludeFd) {
+                s.sendPacket(data);
+            }
+        }
+    }
 };
