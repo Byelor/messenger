@@ -50,39 +50,44 @@ public:
     // УПАКОВКА: превращаем объект в набор байтов
     std::string serialize() const {
         std::string packet;
-        
         // 1. Длина ника (1 байт)
         uint8_t nameLen = static_cast<uint8_t>(username.size());
         packet.push_back(reinterpret_cast<char&>(nameLen));
-        
         // 2. Сам ник
         packet.append(username);
-        
-        // 3. Порт (2 байта, переводим в сетевой порядок байт)
+        // 3. IP (4 байта)
+        struct in_addr addr;
+        inet_pton(AF_INET, ip.c_str(), &addr);
+        uint32_t netIp = addr.s_addr; // уже в сетевом порядке
+        packet.append(reinterpret_cast<char*>(&netIp), sizeof(netIp));
+        // 4. Порт (2 байта)
         uint16_t netPort = htons(static_cast<uint16_t>(port));
         packet.append(reinterpret_cast<char*>(&netPort), sizeof(netPort));
-        
         return packet;
     }
 
-    // РАСПАКОВКА: заполняем объект из набора байтов
     void deserialize(const std::string& packet) {
         if (packet.empty()) return;
-
         size_t offset = 0;
-
-        // 1. Читаем длину ника (первый байт)
+        // 1. Длина ника
         uint8_t nameLen = static_cast<uint8_t>(packet[offset]);
         offset += 1;
-
-        // 2. Читаем ник
+        // 2. Ник
         username = packet.substr(offset, nameLen);
         offset += nameLen;
-
-        // 3. Читаем порт (следующие 2 байта)
+        // 3. IP
+        uint32_t netIp;
+        memcpy(&netIp, &packet[offset], sizeof(netIp));
+        offset += sizeof(netIp);
+        struct in_addr addr;
+        addr.s_addr = netIp;
+        char ip_str[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &addr, ip_str, INET_ADDRSTRLEN);
+        ip = ip_str;
+        // 4. Порт
         uint16_t netPort;
         memcpy(&netPort, &packet[offset], sizeof(netPort));
-        port = ntohs(netPort); // Переводим обратно из сетевого порядка
+        port = ntohs(netPort);
     }
 };
 
@@ -112,7 +117,7 @@ public:
     std::string getText() const { return text; }
     void setText(const std::string& t) { text = t; }
 
-    // УПАКОВКА по твоему формату
+    // УПАКОВКА
     std::string serialize() const override {
         std::string packet;
         
