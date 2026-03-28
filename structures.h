@@ -279,3 +279,7 @@ public:
 
 };
 
+struct userAndSocket{
+    UserInfo user;
+    int userSocket;
+};
