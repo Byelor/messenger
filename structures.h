@@ -121,40 +121,39 @@ public:
 
     // УПАКОВКА
     std::string serialize() const override {
-        std::string packet;
+        std::string inner;
         
-        // 1. Тип сообщения (1 байт)
         uint8_t t = static_cast<uint8_t>(type);
-        packet.push_back(static_cast<char>(t));
+        inner.push_back(static_cast<char>(t));
         
-        // 2. Длина содержания (4 байта для надежности, так как текст может быть длинным)
-        // Если строго по твоему ТЗ нужен 1 байт для длины — замени uint32_t на uint8_t
         uint32_t len = htonl(static_cast<uint32_t>(text.size()));
-        packet.append(reinterpret_cast<const char*>(&len), sizeof(len));
+        inner.append(reinterpret_cast<const char*>(&len), sizeof(len));
         
-        // 3. Содержание
-        packet.append(text);
+        inner.append(text);
+
+        // добавляем внешний prefix
+        std::string packet;
+        uint32_t totalLen = htonl(static_cast<uint32_t>(inner.size()));
+        packet.append(reinterpret_cast<const char*>(&totalLen), sizeof(totalLen));
+        packet.append(inner);
         
         return packet;
     }
 
     // РАСПАКОВКА
     void deserialize(const std::string& packet) override {
-        if (packet.size() < 1 + sizeof(uint32_t)) return;
+        // пропускаем внешний prefix
+        size_t offset = sizeof(uint32_t);
+        if (packet.size() < offset + 1 + sizeof(uint32_t)) return;
 
-        size_t offset = 0;
-
-        // 1. Читаем тип (1 байт)
         type = static_cast<MessageType>(packet[offset]);
         offset += 1;
 
-        // 2. Читаем длину (4 байта)
         uint32_t netLen;
         std::memcpy(&netLen, &packet[offset], sizeof(uint32_t));
         uint32_t hostLen = ntohl(netLen);
         offset += sizeof(uint32_t);
 
-        // 3. Читаем текст
         if (packet.size() >= offset + hostLen) {
             text = packet.substr(offset, hostLen);
         }

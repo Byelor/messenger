@@ -12,6 +12,7 @@
 #include <vector>
 #include <ncurses.h>
 #include "structures.h"
+#include <unordered_map>
 
 #define KEY_ESC 27
 struct sockaddr_in self;
@@ -19,6 +20,8 @@ struct sockaddr_in self;
 UserInfo currentUser;
 Dialog history;
 Connections online;
+bool isHistoryNeeded = true;
+std::unordered_map<int, std::string> recvBuffers;
 
   void set_nonblocking(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
@@ -50,13 +53,13 @@ int main(int argc, char* argv[]) {
     int padRow = 0;
     int chatHeight = height - 4; 
 
-    [&]() {
+    auto refreshAll = [&]() {
         prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
         werase(inputWin);
         box(inputWin, 0, 0);
         mvwprintw(inputWin, 1, 1, "Message: %s", "");
         wrefresh(inputWin);
-    }();
+    };
 
 
     char buf[1024];
@@ -228,7 +231,13 @@ int main(int argc, char* argv[]) {
                     struct kevent ev;
                     EV_SET(&ev, client_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
                     kevent(kq, &ev, 1, NULL, 0, NULL);
+                    if (isHistoryNeeded) {
+                        std::string histReq = Message(MessageType::HISTORY_REQUEST, "").serialize();
+                        send(client_fd, histReq.c_str(), histReq.size(), 0);
+                        isHistoryNeeded = false;
+                    }
                 }
+     
                 autoScroll();
             } 
             else if (event_list[i].ident == STDIN_FILENO) {
@@ -247,7 +256,7 @@ int main(int argc, char* argv[]) {
                         for (const auto& el : online) {
                             send(el.getSocket(), packet.c_str(), packet.size(), 0);
                         }
-                        
+                        history.add(Message(MessageType::TEXT, text));
                         wprintw(chatPad, "You: %s\n", currentInput.c_str());
                         autoScroll();
                         currentInput.clear();
@@ -279,44 +288,69 @@ int main(int argc, char* argv[]) {
                 }
             }
             //Реализовать обработку чужих сообщений в соответствии с типом сообщения
-            else if(event_list[i].filter == EVFILT_READ){
-                int n = recv(fd, buf, sizeof(buf) - 1, 0);
-                if (n == 0) {
-                        // реально закрыли соединение
-                        online.removeBySocket(fd);
-                        close(fd);
-                    } else if (n < 0) {
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) continue; // норм, данных просто нет
-                        // реальная ошибка
-                        online.removeBySocket(fd);
-                        close(fd);
-                    }else {
-                    buf[n] = '\0';
-                    Message msg;
-                    msg.deserialize(std::string(buf, n));
-                    
-                    if (msg.getType() == MessageType::SET_NAME) {
-                        // 1. Достаем данные пользователя из сообщения
-                        UserInfo peerInfo;
-                        peerInfo.deserialize(msg.getText());
-                        
-                        UserSession* session = online.getSessionBySocket(fd);
-                        if (session) {
-                            session->getUserInfo() = peerInfo;
-                            
-                            // добавить запрос на отправку истории
-                        }else {
-                            
-                            online.add(UserSession(peerInfo, fd));
-                        }
-                    }
-                    else if (msg.getType() == MessageType::TEXT) {
-                        wprintw(chatPad, "%s\n", msg.getText().c_str());
-                        autoScroll();
-                    }
-                    
-                }
+            else if (event_list[i].filter == EVFILT_READ) {
+    char tmp[4096];
+    int n = recv(fd, tmp, sizeof(tmp), 0);
+    
+    if (n == 0) {
+        online.removeBySocket(fd);
+        recvBuffers.erase(fd);
+        close(fd);
+        continue;
+    } else if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+        online.removeBySocket(fd);
+        recvBuffers.erase(fd);
+        close(fd);
+        continue;
+    }
+    
+    recvBuffers[fd].append(tmp, n);
+    
+    std::string& buf = recvBuffers[fd];
+    while (buf.size() >= sizeof(uint32_t)) {
+        uint32_t netLen;
+        memcpy(&netLen, buf.data(), sizeof(uint32_t));
+        uint32_t msgLen = ntohl(netLen);
+        
+        if (buf.size() < sizeof(uint32_t) + msgLen) break;
+        
+        std::string msgData = buf.substr(0, sizeof(uint32_t) + msgLen);
+        buf.erase(0, sizeof(uint32_t) + msgLen);
+        
+        Message msg;
+        msg.deserialize(msgData);
+        
+        if (msg.getType() == MessageType::SET_NAME) {
+            UserInfo peerInfo;
+            peerInfo.deserialize(msg.getText());
+            UserSession* session = online.getSessionBySocket(fd);
+            if (session) {
+                session->getUserInfo() = peerInfo;
+            } else {
+                online.add(UserSession(peerInfo, fd));
             }
+        }
+        else if (msg.getType() == MessageType::TEXT) {
+            wprintw(chatPad, "%s\n", msg.getText().c_str());
+            history.add(msg);
+            autoScroll();
+        }
+        else if (msg.getType() == MessageType::HISTORY_REQUEST) {
+            std::string fullDialog = history.serialize();
+            std::string response = Message(MessageType::HISTORY_RESPONSE, fullDialog).serialize();
+            send(fd, response.data(), response.size(), 0);
+        }
+        else if (msg.getType() == MessageType::HISTORY_RESPONSE) {
+            history.deserialize(msg.getText());
+            for (size_t j = 0; j < history.getCount(); j++) {
+                wprintw(chatPad, "[history] %s\n", history.get(j).getText().c_str());
+                refreshAll();
+            }
+            autoScroll();
+        }
+    }
+}
         }
 
         prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
