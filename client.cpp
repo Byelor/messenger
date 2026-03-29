@@ -211,9 +211,15 @@ int main(int argc, char* argv[]) {
                         inet_pton(AF_INET, newUser.getIp().c_str(), &tcp_addr.sin_addr);
                         tcp_addr.sin_port = htons(newUser.getPort());
 
+                        struct sockaddr_in local_addr = self;
+                        local_addr.sin_port = 0;              
+
+                        bind(tcp_fd, (sockaddr*)&local_addr, sizeof(local_addr));
+
                         connect(tcp_fd, (struct sockaddr*)&tcp_addr, sizeof(tcp_addr));
+
                         std::string myInfo = Message(MessageType::SET_NAME, currentUser.serialize()).serialize();
-                        send(tcp_fd, myInfo.c_str(), myInfo.size(), 0);
+                        send(tcp_fd, myInfo.data(), myInfo.size(), 0);
 
                         set_nonblocking(tcp_fd);
 
