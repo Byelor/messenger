@@ -13,9 +13,17 @@
 #include <ncurses.h>
 #include "structures.h"
 #include <unordered_map>
+#include <chrono>
+#include <ctime>
 
 #define KEY_ESC 27
 struct sockaddr_in self;
+
+uint64_t getCurrentTime()
+{
+    return std::time(nullptr);
+}
+
 
 UserInfo currentUser;
 Dialog history;
@@ -245,19 +253,16 @@ int main(int argc, char* argv[]) {
                 if (ch == ERR) continue; // нет ввода — пропускаем
 
                 if (ch == '\n' || ch == KEY_ENTER) {
-                    //конкретно для типа сообщения TEXT
-                    //Реализовать отправку сообщений всем участникам из вектора участников
-                    //оформить всё это в надлежащем виде, то есть сериализировать данные с помощью соответствующих функций
-
+                   
                     if (!currentInput.empty()) {
-                        std::string text = currentUser.getUsername() + ": " + currentInput;
-                        std::string packet = Message(MessageType::TEXT, text).serialize();
+                        Message message = Message(MessageType::TEXT, currentUser.to_string() + currentInput, getCurrentTime());
+                        std::string packet = message.serialize();
                         
                         for (const auto& el : online) {
                             send(el.getSocket(), packet.c_str(), packet.size(), 0);
                         }
-                        history.add(Message(MessageType::TEXT, text));
-                        wprintw(chatPad, "You: %s\n", currentInput.c_str());
+                        history.add(message);
+                        wprintw(chatPad, "%s\n", message.to_string().c_str());
                         autoScroll();
                         currentInput.clear();
                     }
@@ -332,7 +337,7 @@ int main(int argc, char* argv[]) {
             }
         }
         else if (msg.getType() == MessageType::TEXT) {
-            wprintw(chatPad, "%s\n", msg.getText().c_str());
+            wprintw(chatPad, "%s\n", msg.to_string().c_str());
             history.add(msg);
             autoScroll();
         }
@@ -344,7 +349,7 @@ int main(int argc, char* argv[]) {
         else if (msg.getType() == MessageType::HISTORY_RESPONSE) {
             history.deserialize(msg.getText());
             for (size_t j = 0; j < history.getCount(); j++) {
-                wprintw(chatPad, "[history] %s\n", history.get(j).getText().c_str());
+                wprintw(chatPad, "[history] %s\n", history.get(j).to_string().c_str());
                 refreshAll();
             }
             autoScroll();

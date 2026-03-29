@@ -12,6 +12,8 @@
 #include <sys/time.h>
 #include <fcntl.h>
 #include <vector>
+#include <chrono>
+
 
 class Serializable {
 public:
@@ -40,12 +42,6 @@ public:
     void setIp(const std::string& i) { ip = i; }
     void setPort(int p) { port = p; }
 
-    std::string to_string() const {
-        // Твоя логика формирования строки
-        return std::to_string(username.size()) + username + 
-               "15" + ip + 
-               "4" + std::to_string(port);
-    }
 
     // УПАКОВКА: превращаем объект в набор байтов
     std::string serialize() const {
@@ -89,6 +85,15 @@ public:
         memcpy(&netPort, &packet[offset], sizeof(netPort));
         port = ntohs(netPort);
     }
+    std::string to_string() const {
+        // Если данные пустые (например, объект создан дефолтным конструктором)
+        if (username.empty() && ip.empty()) {
+            return "Unknown User";
+        }
+        
+        // Формируем красивую строку: Ник [IP:Порт]
+        return username + " [" + ip + ":" + std::to_string(port) + "]";
+    }
 };
 
 
@@ -106,32 +111,47 @@ enum class MessageType : uint8_t {
 class Message : public Serializable {
 private:
     MessageType type;
+    uint64_t timestamp; // Новое поле: Unix-время
     std::string text;
 
 public:
-    Message() : type(MessageType::TEXT), text("") {}
-    Message(MessageType t, std::string txt) : type(t), text(std::move(txt)) {}
+    // Конструкторы: по умолчанию ставим 0
+    Message() : type(MessageType::TEXT), timestamp(0), text("") {}
+    
+    // В конструктор с параметрами тоже добавили время (по умолчанию 0, если не передали)
+    Message(MessageType t, std::string txt, uint64_t ts = 0) 
+        : type(t), timestamp(ts), text(std::move(txt)) {}
 
-    // Геттеры и сеттеры
+    // --- Геттеры и сеттеры ---
     MessageType getType() const { return type; }
     void setType(MessageType t) { type = t; }
+
+    uint64_t getTimestamp() const { return timestamp; }
+    void setTimestamp(uint64_t ts) { timestamp = ts; }
 
     std::string getText() const { return text; }
     void setText(const std::string& t) { text = t; }
 
-    // УПАКОВКА
+    // --- УПАКОВКА ---
     std::string serialize() const override {
         std::string inner;
         
+        // 1. Тип (1 байт)
         uint8_t t = static_cast<uint8_t>(type);
         inner.push_back(static_cast<char>(t));
+
+        // 2. ВРЕМЯ (8 байт, приводим к сетевому порядку байт)
+        uint64_t netTs = htonll(timestamp); 
+        inner.append(reinterpret_cast<const char*>(&netTs), sizeof(netTs));
         
+        // 3. Длина текста (4 байта)
         uint32_t len = htonl(static_cast<uint32_t>(text.size()));
         inner.append(reinterpret_cast<const char*>(&len), sizeof(len));
         
+        // 4. Текст
         inner.append(text);
 
-        // добавляем внешний prefix
+        // 5. Внешний prefix (длина всего пакета)
         std::string packet;
         uint32_t totalLen = htonl(static_cast<uint32_t>(inner.size()));
         packet.append(reinterpret_cast<const char*>(&totalLen), sizeof(totalLen));
@@ -140,23 +160,64 @@ public:
         return packet;
     }
 
-    // РАСПАКОВКА
+    // --- РАСПАКОВКА ---
     void deserialize(const std::string& packet) override {
-        // пропускаем внешний prefix
-        size_t offset = sizeof(uint32_t);
-        if (packet.size() < offset + 1 + sizeof(uint32_t)) return;
+        size_t offset = sizeof(uint32_t); // пропускаем внешний prefix
+        
+        // Проверка на минимальный размер пакета: 
+        // 1 байт (тип) + 8 байт (время) + 4 байта (длина текста) = 13 байт
+        if (packet.size() < offset + 1 + sizeof(uint64_t) + sizeof(uint32_t)) return;
 
+        // 1. Тип
         type = static_cast<MessageType>(packet[offset]);
         offset += 1;
 
+        // 2. ВРЕМЯ
+        uint64_t netTs;
+        std::memcpy(&netTs, &packet[offset], sizeof(uint64_t));
+        timestamp = ntohll(netTs); // Возвращаем в порядок байт хоста
+        offset += sizeof(uint64_t);
+
+        // 3. Длина текста
         uint32_t netLen;
         std::memcpy(&netLen, &packet[offset], sizeof(uint32_t));
         uint32_t hostLen = ntohl(netLen);
         offset += sizeof(uint32_t);
 
+        // 4. Текст
         if (packet.size() >= offset + hostLen) {
             text = packet.substr(offset, hostLen);
         }
+    }
+
+    std::string to_string() const {
+        // 1. Форматируем время с датой
+        std::string timeStr = "--.--.---- --:--:--";
+        if (timestamp != 0) {
+            std::time_t rawtime = static_cast<std::time_t>(timestamp);
+            struct tm * timeinfo = std::localtime(&rawtime);
+            char buffer[30];
+            std::strftime(buffer, sizeof(buffer), "%d.%m.%Y %H:%M:%S", timeinfo);
+            timeStr = buffer;
+        }
+
+        // 2. Формируем итоговую строку в зависимости от типа сообщения
+        if (type == MessageType::TEXT) {
+            // Обычное текстовое сообщение
+            return "[" + timeStr + "] " + text;
+        } 
+        else if (type == MessageType::USER_DISCONNECTED) {
+            // Системное уведомление об отключении
+            return "[" + timeStr + "] [System]: User " + text + " disconnected";
+        }
+        else if (type == MessageType::USER_CONNECTED) {
+            // Системное уведомление о подключении
+            return "[" + timeStr + "] [System]: User " + text + " connected";
+        }
+
+        // Резервный вариант для остальных (служебных) типов, 
+        // которые обычно не выводятся на экран напрямую
+        return "[" + timeStr + "] [Type: " + std::to_string(static_cast<int>(type)) + "] " + text;
     }
 };
 
