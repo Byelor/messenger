@@ -162,7 +162,7 @@ int main(int argc, char* argv[]) {
     EV_SET(&change_list[2], UDPSocket, EVFILT_READ, EV_ADD, 0, 0, NULL);
     kevent(kq, change_list, 3, NULL, 0, NULL);
 
-    // Подготовка и отправка первого запроса (теперь шлем на мультикаст адрес!)
+    // Подготовка и отправка первого запроса
     std::string udpMessage = Message(MessageType::SET_NAME, currentUser.serialize()).serialize();
 
     struct sockaddr_in multicastDestAddr;
@@ -255,7 +255,7 @@ int main(int argc, char* argv[]) {
                 if (ch == '\n' || ch == KEY_ENTER) {
                    
                     if (!currentInput.empty()) {
-                        Message message = Message(MessageType::TEXT, currentUser.to_string() + currentInput, getCurrentTime());
+                        Message message = Message(MessageType::TEXT, currentUser.to_string() + " " + currentInput, getCurrentTime());
                         std::string packet = message.serialize();
                         
                         for (const auto& el : online) {
@@ -283,7 +283,25 @@ int main(int argc, char* argv[]) {
                 }
                 else if( ch == KEY_ESC)
                 {
-                    wprintw(chatPad, "hello", 6);
+                    std::string packet = Message(MessageType::USER_DISCONNECTED, currentUser.to_string(), getCurrentTime()).serialize();
+                    for (const auto& session : online) {
+                        int peer_fd = session.getSocket();
+                        
+                        // 1. Возвращаем сокету блокирующий режим, чтобы recv честно подождал
+                        int flags = fcntl(peer_fd, F_GETFL, 0);
+                        fcntl(peer_fd, F_SETFL, flags & ~O_NONBLOCK);
+                        
+                        // 2. Отправляем прощальный пакет
+                        send(peer_fd, packet.data(), packet.size(), 0);
+                        
+                        // 3. Закрываем кран на отправку (шлем наш FIN)
+                        shutdown(peer_fd, SHUT_WR);
+                        
+                        char trash_buf[256];
+                        while (recv(peer_fd, trash_buf, sizeof(trash_buf), 0) > 0) {
+                        }
+                        close(peer_fd);
+                    }
                     return 0;
                     //реализовать отправку сообщения о том, что текущий пользователь отключается
                     //должно сперва разослаться всем сообщение с типом 3 - USER_DISCONNECTED
@@ -294,68 +312,75 @@ int main(int argc, char* argv[]) {
             }
             //Реализовать обработку чужих сообщений в соответствии с типом сообщения
             else if (event_list[i].filter == EVFILT_READ) {
-    char tmp[4096];
-    int n = recv(fd, tmp, sizeof(tmp), 0);
-    
-    if (n == 0) {
-        online.removeBySocket(fd);
-        recvBuffers.erase(fd);
-        close(fd);
-        continue;
-    } else if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
-        online.removeBySocket(fd);
-        recvBuffers.erase(fd);
-        close(fd);
-        continue;
-    }
-    
-    recvBuffers[fd].append(tmp, n);
-    
-    std::string& buf = recvBuffers[fd];
-    while (buf.size() >= sizeof(uint32_t)) {
-        uint32_t netLen;
-        memcpy(&netLen, buf.data(), sizeof(uint32_t));
-        uint32_t msgLen = ntohl(netLen);
-        
-        if (buf.size() < sizeof(uint32_t) + msgLen) break;
-        
-        std::string msgData = buf.substr(0, sizeof(uint32_t) + msgLen);
-        buf.erase(0, sizeof(uint32_t) + msgLen);
-        
-        Message msg;
-        msg.deserialize(msgData);
-        
-        if (msg.getType() == MessageType::SET_NAME) {
-            UserInfo peerInfo;
-            peerInfo.deserialize(msg.getText());
-            UserSession* session = online.getSessionBySocket(fd);
-            if (session) {
-                session->getUserInfo() = peerInfo;
-            } else {
-                online.add(UserSession(peerInfo, fd));
+                char tmp[4096];
+                int n = recv(fd, tmp, sizeof(tmp), 0);
+                
+                if (n == 0) {
+                    online.removeBySocket(fd);
+                    recvBuffers.erase(fd);
+                    close(fd);
+                    continue;
+                } else if (n < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                    online.removeBySocket(fd);
+                    recvBuffers.erase(fd);
+                    close(fd);
+                    continue;
+                }
+                
+                recvBuffers[fd].append(tmp, n);
+                
+                std::string& buf = recvBuffers[fd];
+                while (buf.size() >= sizeof(uint32_t)) {
+                    uint32_t netLen;
+                    memcpy(&netLen, buf.data(), sizeof(uint32_t));
+                    uint32_t msgLen = ntohl(netLen);
+                    
+                    if (buf.size() < sizeof(uint32_t) + msgLen) break;
+                    
+                    std::string msgData = buf.substr(0, sizeof(uint32_t) + msgLen);
+                    buf.erase(0, sizeof(uint32_t) + msgLen);
+                    
+                    Message msg;
+                    msg.deserialize(msgData);
+                    
+                    if (msg.getType() == MessageType::SET_NAME) {
+                        UserInfo peerInfo;
+                        peerInfo.deserialize(msg.getText());
+                        UserSession* session = online.getSessionBySocket(fd);
+                        if (session) {
+                            session->getUserInfo() = peerInfo;
+                        } else {
+                            online.add(UserSession(peerInfo, fd));
+                        }
+                    }
+                    else if (msg.getType() == MessageType::TEXT) {
+                        wprintw(chatPad, "%s\n", msg.to_string().c_str());
+                        history.add(msg);
+                        autoScroll();
+                    }
+                    else if (msg.getType() == MessageType::HISTORY_REQUEST) {
+                        std::string fullDialog = history.serialize();
+                        std::string response = Message(MessageType::HISTORY_RESPONSE, fullDialog).serialize();
+                        send(fd, response.data(), response.size(), 0);
+                    }
+                    else if (msg.getType() == MessageType::HISTORY_RESPONSE) {
+                        history.deserialize(msg.getText());
+                        for (size_t j = 0; j < history.getCount(); j++) {
+                            wprintw(chatPad, "[history] %s\n", history.get(j).to_string().c_str());
+                            refreshAll();
+                        }
+                        autoScroll();
+                    }
+                    else if(msg.getType() == MessageType::USER_DISCONNECTED)
+                    {
+                        wprintw(chatPad, "%s\n", msg.to_string().c_str());
+                        history.add(msg);
+                        autoScroll();
+                    }
+                    
+                }
             }
-        }
-        else if (msg.getType() == MessageType::TEXT) {
-            wprintw(chatPad, "%s\n", msg.to_string().c_str());
-            history.add(msg);
-            autoScroll();
-        }
-        else if (msg.getType() == MessageType::HISTORY_REQUEST) {
-            std::string fullDialog = history.serialize();
-            std::string response = Message(MessageType::HISTORY_RESPONSE, fullDialog).serialize();
-            send(fd, response.data(), response.size(), 0);
-        }
-        else if (msg.getType() == MessageType::HISTORY_RESPONSE) {
-            history.deserialize(msg.getText());
-            for (size_t j = 0; j < history.getCount(); j++) {
-                wprintw(chatPad, "[history] %s\n", history.get(j).to_string().c_str());
-                refreshAll();
-            }
-            autoScroll();
-        }
-    }
-}
         }
 
         prefresh(chatPad, padRow, 0, 0, 0, chatHeight, width - 1);
