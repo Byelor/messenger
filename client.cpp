@@ -29,6 +29,7 @@ UserInfo currentUser;
 Dialog history;
 Connections online;
 bool isHistoryNeeded = true;
+bool isConnectedStatusSaved = false;
 std::unordered_map<int, std::string> recvBuffers;
 
   void set_nonblocking(int fd) {
@@ -123,10 +124,10 @@ int main(int argc, char* argv[]) {
 
     set_nonblocking(UDPSocket);
     int opt = 1;
-    // SO_REUSEPORT критически важен на Mac, чтобы несколько запущенных копий могли слушать порт 7777
+    // чтобы несколько могли слушать на одном порту
     setsockopt(UDPSocket, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
     
-    // Настраиваем адрес для прослушивания (Биндимся ко всем интерфейсам на порт 7777)
+    // бинд
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -138,7 +139,7 @@ int main(int argc, char* argv[]) {
         throw socket_exception("udp binding error");
     }
 
-    // --- НАЧАЛО МАГИИ MULTICAST ---
+    //
     const char* MULTICAST_IP = "239.255.0.1"; // Специальный адрес для локального мультикаста
 
     // Вступаем в группу мультикаста, чтобы ОС отдавала нам пакеты, присланные на этот адрес
@@ -149,10 +150,10 @@ int main(int argc, char* argv[]) {
         throw socket_exception("multicast membership error");
     }
 
-    // Явно разрешаем получать мультикаст-пакеты от самих себя (актуально для loopback)
+    // Явно разрешаем получать мультикаст-пакеты от самих себя
     unsigned char loop = 1;
     setsockopt(UDPSocket, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
-    // --- КОНЕЦ МАГИИ MULTICAST ---
+    //
 
     // kqueue инициализация остается без изменений
     int kq = kqueue();
@@ -232,13 +233,25 @@ int main(int argc, char* argv[]) {
                 struct sockaddr_in client_addr;
                 socklen_t client_len = sizeof(client_addr);
                 int client_fd = accept(TCPSocket, (sockaddr*)&client_addr, &client_len);
-                
                 if (client_fd > 0) {
                     set_nonblocking(client_fd);
 
                     struct kevent ev;
                     EV_SET(&ev, client_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
                     kevent(kq, &ev, 1, NULL, 0, NULL);
+
+                    //создание сообщения о подключении пользователя
+                    Message mess = Message(MessageType::USER_CONNECTED, currentUser.to_string(), getCurrentTime());
+                    //добавлять в историю
+                    //исправить сохранение истории - должна сохранить под уже существующие элементы и сортироваться по дате
+                    std::string packet = mess.serialize();
+                    //рассылка на подключенного пользователя
+                    /* if(!isConnectedStatusSaved){
+                        history.add(mess);
+                        isConnectedStatusSaved = true;
+                    }*/
+                    //таким образом сообщения получит каждый, но с небольшим отклонением по времени
+                    send(client_fd, packet.data(), packet.size(), 0);
                     if (isHistoryNeeded) {
                         std::string histReq = Message(MessageType::HISTORY_REQUEST, "").serialize();
                         send(client_fd, histReq.c_str(), histReq.size(), 0);
@@ -373,6 +386,12 @@ int main(int argc, char* argv[]) {
                         autoScroll();
                     }
                     else if(msg.getType() == MessageType::USER_DISCONNECTED)
+                    {
+                        wprintw(chatPad, "%s\n", msg.to_string().c_str());
+                        history.add(msg);
+                        autoScroll();
+                    }
+                    else if(msg.getType() == MessageType::USER_CONNECTED)
                     {
                         wprintw(chatPad, "%s\n", msg.to_string().c_str());
                         history.add(msg);
